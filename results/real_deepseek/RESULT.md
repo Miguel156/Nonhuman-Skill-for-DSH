@@ -1,5 +1,8 @@
 # DeepSeek V4.1 Flash on the 16 held-out SWE-Bench Pro tasks
 
+> [!NOTE]
+> This folder archives the **2026-11-25** `deepseek-flash` checkpoint evaluation (`r9`). For the updated **2026-12-14 `DeepSeek-V4.1-Flash-1214`** checkpoint (clean `--append-system-prompt-file` injection, `0.696×` cost, `13/16` vs `12/16` resolved), see [`../real_deepseek_1214/RESULT.md`](../real_deepseek_1214/RESULT.md).
+
 Second model, same tasks, same skill text (v1.2), same grader. Not pre-registered; this is a generalisation check.
 
 | 16 tasks, `deepseek-flash`, n=1 per arm | no skill | Ponytail | nonhuman v1.2 |
