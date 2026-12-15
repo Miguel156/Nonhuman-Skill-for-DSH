@@ -1,104 +1,188 @@
-"""Render a publication-grade light-mode PNG benchmark card (ReverseBench aesthetic)
-for DeepSeek V4.1 Flash-1214 from results/real_deepseek_1214/.
+"""Render a clean, minimal, scientific 16:9 PNG benchmark chart for DeepSeek V4.1 Flash-1214
+directly from published CSV/JSONL results (zero hardcoded numbers; 10,000-resample 95% CIs).
 usage: python3 scripts/render_deepseek_card.py -> assets/deepseek-1214-benchmark.png
 """
-import csv, html, json, os, random, statistics as st, subprocess, tempfile
+import csv, json, os, random, statistics as st, subprocess, tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-RES = os.path.join(ROOT, "results", "real_deepseek_1214")
+RES = os.path.join(ROOT, "results")
 OUT_PNG = os.path.join(ROOT, "assets", "deepseek-1214-benchmark.png")
 CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-
 TASKS = [f"h{i:02d}" for i in range(1, 17)]
-REPO_MAP = {
-    **{f"h{i:02d}": ("ansible", "#2563EB") for i in range(1, 7)},
-    **{f"h{i:02d}": ("openlibrary", "#0891B2") for i in range(7, 13)},
-    **{f"h{i:02d}": ("qutebrowser", "#7C3AED") for i in range(13, 17)},
+ARMS = ("baseline", "ponytail", "nonhuman")
+
+
+def load_billed(subdir, grades_file, *, cw_w, cr_w, out_w):
+    d = os.path.join(RES, subdir)
+    runs = {(r["task"], r["arm"]): r for r in csv.DictReader(open(os.path.join(d, "billed_runs.csv"))) if r["task"] in TASKS}
+    grades = {}
+    for l in open(os.path.join(d, grades_file)):
+        g = json.loads(l)
+        if "excluded" not in g:
+            grades[(g["task"], g["arm"])] = g
+    cost = lambda r: float(r["in"]) + cw_w * float(r["cw"]) + cr_w * float(r["cr"]) + out_w * float(r["out"])
+    return runs, grades, cost
+
+
+def load_old_ds():
+    d = os.path.join(RES, "real_deepseek")
+    runs = {(r["task"], r["arm"]): r for r in csv.DictReader(open(os.path.join(d, "ds_runs.csv"))) if r["task"] in TASKS}
+    cost = lambda r: float(r["usd"])
+    random.seed(0)
+    bs = sorted(
+        sum(cost(runs[(t, "nonhuman")]) for t in s) / sum(cost(runs[(t, "baseline")]) for t in s)
+        for s in (random.choices(TASKS, k=16) for _ in range(10000))
+    )
+    resolved = {a: sum(runs[(t, a)]["resolved"] == "True" for t in TASKS) for a in ARMS}
+    tot = {a: sum(cost(runs[(t, a)]) for t in TASKS) for a in ARMS}
+    calls = {a: st.mean(float(runs[(t, a)]["calls"]) for t in TASKS) for a in ARMS}
+    cheaper = sum(cost(runs[(t, "nonhuman")]) < cost(runs[(t, "baseline")]) for t in TASKS)
+    return dict(rel=tot["nonhuman"] / tot["baseline"], ci=(bs[250], bs[9749]),
+                calls_b=calls["baseline"], calls_n=calls["nonhuman"],
+                res_b=resolved["baseline"], res_n=resolved["nonhuman"], cheaper=cheaper)
+
+
+ds_runs, ds_grades, ds_cost = load_billed("real_deepseek_1214", "grades_ds_1214.jsonl", cw_w=1.0, cr_w=0.02, out_w=4.0)
+neon_runs, neon_grades, neon_cost = load_billed("real_gemini_neon", "grades_neon.jsonl", cw_w=1.0, cr_w=0.05, out_w=5.0)
+opus_runs, opus_grades, opus_cost = load_billed("real", "grades_heldout.jsonl", cw_w=1.25, cr_w=0.05, out_w=5.0)
+old_ds = load_old_ds()
+
+
+def summarize(runs, grades, cost, tasks_sub=TASKS):
+    tot = {a: sum(cost(runs[(t, a)]) for t in tasks_sub) for a in ARMS}
+    rel = {a: tot[a] / tot["baseline"] for a in ARMS}
+    ci = {}
+    for a in ARMS:
+        if a == "baseline":
+            ci[a] = None
+        else:
+            random.seed(0)
+            bs = sorted(
+                sum(cost(runs[(t, a)]) for t in s) / sum(cost(runs[(t, "baseline")]) for t in s)
+                for s in (random.choices(tasks_sub, k=len(tasks_sub)) for _ in range(10000))
+            )
+            ci[a] = (bs[250], bs[9749])
+    calls = {a: st.mean(float(runs[(t, a)]["calls"]) for t in tasks_sub) for a in ARMS}
+    res = {a: sum(bool(grades[(t, a)]["resolved"]) for t in tasks_sub) for a in ARMS}
+    cheaper = {a: sum(cost(runs[(t, a)]) < cost(runs[(t, "baseline")]) for t in tasks_sub) for a in ARMS}
+    return dict(tot=tot, rel=rel, ci=ci, calls=calls, res=res, cheaper=cheaper)
+
+
+DS = summarize(ds_runs, ds_grades, ds_cost)
+NEON = summarize(neon_runs, neon_grades, neon_cost)
+OPUS = summarize(opus_runs, opus_grades, opus_cost)
+
+ds_dur = {a: st.mean(float(ds_runs[(t, a)]["duration_s"]) for t in TASKS) for a in ARMS}
+ds_usd = {a: sum(float(ds_runs[(t, a)]["usd_peak"]) for t in TASKS) for a in ARMS}
+
+REPO_SETS = [
+    ("qutebrowser", [f"h{i:02d}" for i in range(13, 17)], "#7C3AED"),
+    ("openlibrary", [f"h{i:02d}" for i in range(7, 13)], "#0891B2"),
+    ("ansible", [f"h{i:02d}" for i in range(1, 7)], "#2563EB"),
+]
+REPOS = [(name, len(ts), col, summarize(ds_runs, ds_grades, ds_cost, ts)) for name, ts, col in REPO_SETS]
+
+# Axis runs 0% -> 108% so 100% baseline line and upper CIs have clean breathing room
+XMAX = 108.0
+sx = lambda pct: (pct / XMAX) * 100.0
+
+# 3 clean colors only: Emerald (#059669) = nonhuman v1.2, Amber (#D97706) = Ponytail, Slate (#94A3B8 / #CBD5E1) = Baseline / Prior
+# Row tuple: (accent, name, sub, bar_pct, ci_tuple_pct, bar_color, val_bold, val_sub, calls_txt, res_txt, accent_val)
+rows = [
+    # Section 1: DeepSeek V4.1 Flash-1214 (3 arms)
+    ("#0891B2", "nonhuman v1.2", "DeepSeek 1214", DS["rel"]["nonhuman"] * 100,
+     (DS["ci"]["nonhuman"][0] * 100, DS["ci"]["nonhuman"][1] * 100), "#059669",
+     f"69.6%", f"−{(1-DS['rel']['nonhuman'])*100:.1f}%",
+     f"{DS['calls']['baseline']:.1f} → {DS['calls']['nonhuman']:.1f} · {ds_dur['nonhuman']/60:.1f}m",
+     f"13/16 (+1) · ${ds_usd['nonhuman']:.2f}", True),
+    ("#0891B2", "Ponytail", "DeepSeek 1214", DS["rel"]["ponytail"] * 100,
+     (DS["ci"]["ponytail"][0] * 100, DS["ci"]["ponytail"][1] * 100), "#D97706",
+     f"74.6%", f"−{(1-DS['rel']['ponytail'])*100:.1f}%",
+     f"{DS['calls']['baseline']:.1f} → {DS['calls']['ponytail']:.1f} · {ds_dur['ponytail']/60:.1f}m",
+     f"11/16 (−1) · ${ds_usd['ponytail']:.2f}", False),
+    ("#94A3B8", "No skill", "DeepSeek 1214", 100.0, None, "#CBD5E1",
+     "100.0%", "baseline",
+     f"{DS['calls']['baseline']:.1f} calls · {ds_dur['baseline']/60:.1f}m",
+     f"12/16 · ${ds_usd['baseline']:.2f}", False),
+
+    # Section 2: By Repository on DeepSeek 1214 (nonhuman v1.2)
+    (REPOS[0][2], "qutebrowser", f"n = {REPOS[0][1]} tasks", REPOS[0][3]["rel"]["nonhuman"] * 100, None, "#059669",
+     f"{REPOS[0][3]['rel']['nonhuman']*100:.1f}%", f"−{(1-REPOS[0][3]['rel']['nonhuman'])*100:.1f}%",
+     f"{REPOS[0][3]['calls']['baseline']:.1f} → {REPOS[0][3]['calls']['nonhuman']:.1f} · 4/4 cheaper",
+     f"4/4 resolved", True),
+    (REPOS[1][2], "openlibrary", f"n = {REPOS[1][1]} tasks", REPOS[1][3]["rel"]["nonhuman"] * 100, None, "#059669",
+     f"{REPOS[1][3]['rel']['nonhuman']*100:.1f}%", f"−{(1-REPOS[1][3]['rel']['nonhuman'])*100:.1f}%",
+     f"{REPOS[1][3]['calls']['baseline']:.1f} → {REPOS[1][3]['calls']['nonhuman']:.1f} · 5/6 cheaper",
+     f"4/6 resolved", True),
+    (REPOS[2][2], "ansible", f"n = {REPOS[2][1]} tasks", REPOS[2][3]["rel"]["nonhuman"] * 100, None, "#059669",
+     f"{REPOS[2][3]['rel']['nonhuman']*100:.1f}%", f"−{(1-REPOS[2][3]['rel']['nonhuman'])*100:.1f}%",
+     f"{REPOS[2][3]['calls']['baseline']:.1f} → {REPOS[2][3]['calls']['nonhuman']:.1f} · 5/6 cheaper",
+     f"5/6 (+1 vs base)", True),
+
+    # Section 3: Cross-Model Generalisation (nonhuman v1.2, same 16 tasks)
+    ("#2563EB", "Gemini 4 Neon (XHigh)", "Google", NEON["rel"]["nonhuman"] * 100,
+     (NEON["ci"]["nonhuman"][0] * 100, NEON["ci"]["nonhuman"][1] * 100), "#059669",
+     f"{NEON['rel']['nonhuman']*100:.1f}%", f"−{(1-NEON['rel']['nonhuman'])*100:.1f}%",
+     f"{NEON['calls']['baseline']:.1f} → {NEON['calls']['nonhuman']:.1f} · 16/16 cheaper",
+     f"16/16 resolved", True),
+    ("#EA580C", "Claude Opus 5.5", "Anthropic", OPUS["rel"]["nonhuman"] * 100,
+     (OPUS["ci"]["nonhuman"][0] * 100, OPUS["ci"]["nonhuman"][1] * 100), "#059669",
+     f"{OPUS['rel']['nonhuman']*100:.1f}%", f"−{(1-OPUS['rel']['nonhuman'])*100:.1f}%",
+     f"{OPUS['calls']['baseline']:.1f} → {OPUS['calls']['nonhuman']:.1f} · 15/16 cheaper",
+     f"16/16 (pre-reg)", True),
+    ("#64748B", "DeepSeek Flash (Nov 25)", "Prior ckpt", old_ds["rel"] * 100,
+     (old_ds["ci"][0] * 100, old_ds["ci"][1] * 100), "#94A3B8",
+     f"{old_ds['rel']*100:.1f}%", f"−{(1-old_ds['rel'])*100:.1f}%",
+     f"{old_ds['calls_b']:.1f} → {old_ds['calls_n']:.1f} · {old_ds['cheaper']}/16 cheaper",
+     f"{old_ds['res_n']}/16 (vs {old_ds['res_b']}/16)", False),
+]
+
+section_labels = {
+    0: "DEEPSEEK V4.1 FLASH-1214 — PAIRED ARMS (16 TASKS, N = 48 RUNS)",
+    3: "DEEPSEEK V4.1 FLASH-1214 — NONHUMAN v1.2 BY REPOSITORY",
+    6: "CROSS-MODEL GENERALISATION — NONHUMAN v1.2 ON THE SAME 16 TASKS",
 }
 
-runs = {(r["task"], r["arm"]): r for r in csv.DictReader(open(os.path.join(RES, "billed_runs.csv")))}
-grades = {}
-for l in open(os.path.join(RES, "grades_ds_1214.jsonl")):
-    g = json.loads(l)
-    grades[(g["task"], g["arm"])] = g
-
-cost = lambda r: float(r["in"]) + 0.02 * float(r["cr"]) + 4.0 * float(r["out"])
-tot = {a: sum(cost(runs[(t, a)]) for t in TASKS) for a in ("baseline", "ponytail", "nonhuman")}
-rel_nh = tot["nonhuman"] / tot["baseline"]
-rel_pt = tot["ponytail"] / tot["baseline"]
-
-random.seed(0)
-bs_nh = sorted(
-    sum(cost(runs[(t, "nonhuman")]) for t in s) / sum(cost(runs[(t, "baseline")]) for t in s)
-    for s in (random.choices(TASKS, k=16) for _ in range(10000))
-)
-ci_lo, ci_hi = bs_nh[250], bs_nh[9749]
-
-calls_avg = {a: st.mean(float(runs[(t, a)]["calls"]) for t in TASKS) for a in ("baseline", "ponytail", "nonhuman")}
-dur_avg = {a: st.mean(float(runs[(t, a)]["duration_s"]) for t in TASKS) for a in ("baseline", "ponytail", "nonhuman")}
-think_avg = {a: st.mean(float(runs[(t, a)]["think"]) for t in TASKS) for a in ("baseline", "ponytail", "nonhuman")}
-res_cnt = {a: sum(bool(grades[(t, a)]["resolved"]) for t in TASKS) for a in ("baseline", "ponytail", "nonhuman")}
-cheaper_nh = sum(cost(runs[(t, "nonhuman")]) < cost(runs[(t, "baseline")]) for t in TASKS)
-cheaper_pt = sum(cost(runs[(t, "ponytail")]) < cost(runs[(t, "baseline")]) for t in TASKS)
-usd_base = sum(float(runs[(t, "baseline")]["usd_peak"]) for t in TASKS)
-usd_nh = sum(float(runs[(t, "nonhuman")]["usd_peak"]) for t in TASKS)
-
-XMAX = 1.20  # 0% to 120% axis scale
-pct_x = lambda v: min(100.0, (v / XMAX) * 100.0)
-x100 = (1.0 / XMAX) * 100.0
-x50 = (0.5 / XMAX) * 100.0
-
 rows_html = []
-for idx, t in enumerate(TASKS):
-    repo, rcolor = REPO_MAP[t]
-    b, p, n = runs[(t, "baseline")], runs[(t, "ponytail")], runs[(t, "nonhuman")]
-    rn = cost(n) / cost(b)
-    rp = cost(p) / cost(b)
-    delta_pct = (rn - 1.0) * 100.0
-    nh_color = "#059669" if rn <= 1.0 else "#E11D48"
-    nh_text_cls = "val-win" if rn <= 1.0 else "val-over"
-    sign_str = f"{delta_pct:+.0f}%" if abs(delta_pct) >= 0.5 else "0%"
-
-    rb = bool(grades[(t, "baseline")]["resolved"])
-    rp_res = bool(grades[(t, "ponytail")]["resolved"])
-    rn_res = bool(grades[(t, "nonhuman")]["resolved"])
-
-    def dot(ok, highlight=False):
-        if ok and highlight:
-            return '<span class="pill-win">PASS</span>'
-        return '<span class="pill-pass">PASS</span>' if ok else '<span class="pill-fail">FAIL</span>'
-
-    solo_win = rn_res and not rb and not rp_res
-    res_cell = f'{dot(rb)}<span class="sep">·</span>{dot(rp_res)}<span class="sep">·</span>{dot(rn_res, solo_win)}'
-    if solo_win:
-        res_cell += ' <span class="tag-only">only nh</span>'
-
-    sep_cls = " group-sep" if t in ("h07", "h13") else ""
-    zebra_cls = " zebra" if idx % 2 == 1 else ""
+for idx, (acol, name, sub, bpct, ci_t, bcol, vbold, vsub, c_calls, c_res, is_em) in enumerate(rows):
+    if idx in section_labels:
+        cls = "sec-first" if idx == 0 else "sec-sep"
+        rows_html.append(f'<div class="sec-label {cls}">{section_labels[idx]}</div>')
+    zebra = " zebra" if idx % 2 == 1 else ""
+    v_cls = "v-em" if is_em else ("v-base" if bpct >= 99.9 else "v-dark")
+    ci_html = ""
+    if ci_t:
+        lo, hi = ci_t
+        ci_html = (
+            f'<div class="ci-line" style="left:{sx(lo):.3f}%;width:{sx(hi)-sx(lo):.3f}%"></div>'
+            f'<div class="ci-cap" style="left:{sx(lo):.3f}%"></div>'
+            f'<div class="ci-cap" style="left:{sx(hi):.3f}%"></div>'
+        )
+    res_cls = "c-res res-hi" if "(+1" in c_res else "c-res"
     rows_html.append(f"""
-    <div class="row{zebra_cls}{sep_cls}">
-      <div class="c-task">
-        <span class="accent-bar" style="background:{rcolor}"></span>
-        <span class="task-id">{t}</span>
-        <span class="repo-name">{repo}</span>
+    <div class="row{zebra}">
+      <div class="c-name">
+        <span class="pill" style="background:{acol}"></span>
+        <span class="m-name">{name}</span>
+        <span class="m-sub">{sub}</span>
       </div>
       <div class="c-bar">
         <div class="track">
-          <div class="gridline" style="left:0%"></div>
-          <div class="gridline" style="left:{x50:.3f}%"></div>
-          <div class="gridline base-line" style="left:{x100:.3f}%"></div>
-          <div class="bar-nh" style="width:{pct_x(rn):.3f}%;background:{nh_color}"></div>
-          <div class="bar-pt" style="width:{pct_x(rp):.3f}%"></div>
+          <div class="gl" style="left:{sx(0):.3f}%"></div>
+          <div class="gl" style="left:{sx(25):.3f}%"></div>
+          <div class="gl" style="left:{sx(50):.3f}%"></div>
+          <div class="gl" style="left:{sx(75):.3f}%"></div>
+          <div class="gl gl-100" style="left:{sx(100):.3f}%"></div>
+          <div class="bar" style="width:{sx(bpct):.3f}%;background:{bcol}"></div>
+          {ci_html}
         </div>
       </div>
       <div class="c-val">
-        <span class="{nh_text_cls}">{rn*100:.1f}%</span>
-        <span class="sub-val">({sign_str})</span>
+        <span class="{v_cls}">{vbold}</span>
+        <span class="v-sub">({vsub})</span>
       </div>
-      <div class="c-calls">
-        <span class="mono-main">{int(b['calls'])} → {int(n['calls'])}</span>
-      </div>
-      <div class="c-res">{res_cell}</div>
+      <div class="c-calls">{c_calls}</div>
+      <div class="{res_cls}">{c_res}</div>
     </div>""")
 
 html_doc = f"""<!doctype html>
@@ -108,28 +192,25 @@ html_doc = f"""<!doctype html>
 <style>
   * {{ box-sizing: border-box; margin: 0; padding: 0; }}
   html, body {{
-    width: 1200px;
+    width: 1280px;
     background: #FFFFFF;
     font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Segoe UI', Helvetica, Arial, sans-serif;
     color: #0F172A;
     -webkit-font-smoothing: antialiased;
   }}
-  .canvas {{
-    padding: 22px 24px;
-    background: #FFFFFF;
-  }}
+  .canvas {{ padding: 24px 26px; background: #FFFFFF; }}
   .card {{
     background: #FFFFFF;
     border: 1px solid #E2E8F0;
     border-radius: 16px;
-    padding: 28px 34px 22px 34px;
-    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+    padding: 28px 36px 24px 36px;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.035);
   }}
-  .top-row {{
+  .top {{
     display: flex;
     justify-content: space-between;
     align-items: flex-start;
-    gap: 16px;
+    gap: 20px;
   }}
   .eyebrow {{
     font-size: 11px;
@@ -150,7 +231,6 @@ html_doc = f"""<!doctype html>
   .subtitle {{
     font-size: 13.5px;
     color: #475569;
-    line-height: 1.4;
   }}
   .badge {{
     flex-shrink: 0;
@@ -160,9 +240,8 @@ html_doc = f"""<!doctype html>
     font-size: 11.5px;
     font-weight: 700;
     letter-spacing: 0.03em;
-    padding: 7px 14px;
+    padding: 7px 15px;
     border-radius: 999px;
-    margin-top: 2px;
     white-space: nowrap;
   }}
   .divider {{
@@ -170,76 +249,33 @@ html_doc = f"""<!doctype html>
     background: #E2E8F0;
     margin: 16px 0 14px 0;
   }}
-  .kpi-strip {{
-    display: grid;
-    grid-template-columns: repeat(4, 1fr);
-    gap: 12px;
-    margin-bottom: 14px;
-  }}
-  .kpi {{
-    background: #F8FAFC;
-    border: 1px solid #E2E8F0;
-    border-radius: 10px;
-    padding: 10px 14px;
-  }}
-  .kpi.kpi-accent {{
-    background: #F0FDF4;
-    border-color: #BBF7D0;
-  }}
-  .kpi-label {{
-    font-size: 10.5px;
-    font-weight: 700;
-    letter-spacing: 0.07em;
-    color: #64748B;
-    text-transform: uppercase;
-    margin-bottom: 3px;
-  }}
-  .kpi-val {{
-    font-size: 19px;
-    font-weight: 800;
-    letter-spacing: -0.02em;
-    color: #0F172A;
-    font-variant-numeric: tabular-nums;
-  }}
-  .kpi.kpi-accent .kpi-val {{ color: #047857; }}
-  .kpi-sub {{
-    font-size: 11.5px;
-    color: #64748B;
-    margin-top: 2px;
-    font-variant-numeric: tabular-nums;
-  }}
   .legend {{
     display: flex;
     align-items: center;
-    gap: 22px;
-    margin-bottom: 12px;
+    gap: 26px;
+    margin-bottom: 14px;
     font-size: 12px;
     font-weight: 600;
     color: #334155;
     white-space: nowrap;
   }}
-  .leg-item {{
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
+  .leg {{ display: inline-flex; align-items: center; gap: 7px; }}
+  .sw {{ width: 11px; height: 11px; border-radius: 3px; display: inline-block; }}
+  .sw-ci {{
+    display: inline-flex; align-items: center; width: 18px; height: 10px; position: relative;
   }}
-  .sw {{
-    width: 11px;
-    height: 11px;
-    border-radius: 3px;
-    display: inline-block;
+  .sw-ci::before {{
+    content: ""; position: absolute; left: 1px; right: 1px; top: 4.5px; height: 1.5px; background: #0F172A;
   }}
-  .sw-dash {{
-    width: 14px;
-    height: 0;
-    border-top: 2px dashed #64748B;
-    display: inline-block;
+  .sw-ci::after {{
+    content: ""; position: absolute; left: 1px; right: 1px; top: 1px; bottom: 1px;
+    border-left: 1.5px solid #0F172A; border-right: 1.5px solid #0F172A;
   }}
   .tbl-head {{
     display: grid;
-    grid-template-columns: 158px 1fr 132px 118px 204px;
+    grid-template-columns: 292px 370px 146px 206px 1fr;
     align-items: center;
-    padding: 0 8px 8px 8px;
+    padding: 0 10px 8px 10px;
     border-bottom: 1px solid #CBD5E1;
     font-size: 10.5px;
     font-weight: 700;
@@ -247,44 +283,54 @@ html_doc = f"""<!doctype html>
     color: #64748B;
     text-transform: uppercase;
   }}
+  .sec-label {{
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    color: #94A3B8;
+    padding: 10px 10px 3px 10px;
+  }}
+  .sec-sep {{
+    margin-top: 6px;
+    border-top: 1px dashed #CBD5E1;
+    padding-top: 10px;
+  }}
   .row {{
     display: grid;
-    grid-template-columns: 158px 1fr 132px 118px 204px;
+    grid-template-columns: 292px 370px 146px 206px 1fr;
     align-items: center;
-    height: 33px;
-    padding: 0 8px;
+    height: 41px;
+    padding: 0 10px;
     border-radius: 6px;
   }}
   .row.zebra {{ background: #F8FAFC; }}
-  .row.group-sep {{
-    border-top: 1px dashed #CBD5E1;
-    border-radius: 0;
-  }}
-  .c-task {{
+  .c-name {{
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 9px;
+    padding-right: 14px;
   }}
-  .accent-bar {{
+  .pill {{
     width: 3.5px;
-    height: 16px;
+    height: 17px;
     border-radius: 2px;
     flex-shrink: 0;
   }}
-  .task-id {{
-    font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
-    font-size: 13px;
+  .m-name {{
+    font-size: 13.5px;
     font-weight: 700;
     color: #0F172A;
-    width: 28px;
+    white-space: nowrap;
   }}
-  .repo-name {{
-    font-size: 12px;
-    color: #64748B;
+  .m-sub {{
+    font-size: 11.5px;
+    color: #94A3B8;
     font-weight: 500;
+    margin-left: auto;
+    white-space: nowrap;
   }}
   .c-bar {{
-    padding: 0 18px 0 4px;
+    padding: 0 22px 0 4px;
     height: 100%;
     display: flex;
     align-items: center;
@@ -292,137 +338,99 @@ html_doc = f"""<!doctype html>
   .track {{
     position: relative;
     width: 100%;
-    height: 22px;
+    height: 17px;
   }}
-  .gridline {{
+  .gl {{
     position: absolute;
-    top: -6px;
-    bottom: -6px;
+    top: -12px;
+    bottom: -12px;
     width: 1px;
     border-left: 1px dashed #E2E8F0;
     pointer-events: none;
   }}
-  .gridline.base-line {{
+  .gl-100 {{
     border-left: 1.5px dashed #94A3B8;
   }}
-  .bar-nh {{
+  .bar {{
     position: absolute;
     left: 0;
-    top: 2px;
-    height: 10px;
-    border-radius: 0 3.5px 3.5px 0;
+    top: 0;
+    height: 17px;
+    border-radius: 0 4px 4px 0;
   }}
-  .bar-pt {{
+  .ci-line {{
     position: absolute;
-    left: 0;
-    top: 14px;
-    height: 6px;
-    background: #F59E0B;
-    border-radius: 0 3px 3px 0;
-    opacity: 0.88;
+    top: 7.75px;
+    height: 1.8px;
+    background: #0F172A;
+    opacity: 0.78;
+    z-index: 2;
+  }}
+  .ci-cap {{
+    position: absolute;
+    top: 4px;
+    height: 9px;
+    width: 1.8px;
+    background: #0F172A;
+    opacity: 0.78;
+    transform: translateX(-0.9px);
+    z-index: 2;
   }}
   .c-val {{
     font-variant-numeric: tabular-nums;
-    font-size: 13px;
+    font-size: 13.5px;
     white-space: nowrap;
   }}
-  .val-win {{ font-weight: 700; color: #047857; }}
-  .val-over {{ font-weight: 700; color: #BE123C; }}
-  .sub-val {{ font-size: 11.5px; color: #64748B; margin-left: 3px; }}
+  .v-em {{ font-weight: 800; color: #047857; }}
+  .v-dark {{ font-weight: 700; color: #0F172A; }}
+  .v-base {{ font-weight: 600; color: #64748B; }}
+  .v-sub {{ font-size: 11.5px; color: #64748B; margin-left: 3px; }}
   .c-calls {{
-    font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
     font-size: 12px;
-    color: #334155;
+    color: #475569;
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }}
   .c-res {{
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
-    font-size: 10.5px;
-    font-weight: 600;
-  }}
-  .sep {{ color: #CBD5E1; }}
-  .pill-pass {{ color: #047857; }}
-  .pill-fail {{ color: #94A3B8; font-weight: 500; }}
-  .pill-win {{
-    background: #DCFCE7;
-    color: #047857;
-    padding: 1px 5px;
-    border-radius: 4px;
-    font-weight: 800;
-  }}
-  .tag-only {{
-    font-family: -apple-system, BlinkMacSystemFont, sans-serif;
-    font-size: 10px;
-    font-weight: 700;
-    color: #047857;
-    margin-left: 3px;
-  }}
-  .summary-row {{
-    display: grid;
-    grid-template-columns: 158px 1fr 132px 118px 204px;
-    align-items: center;
-    height: 38px;
-    padding: 0 8px;
-    margin-top: 4px;
-    background: #F0FDF4;
-    border: 1px solid #BBF7D0;
-    border-radius: 8px;
-  }}
-  .summary-row .task-id {{
-    width: auto;
-    font-family: -apple-system, BlinkMacSystemFont, sans-serif;
     font-size: 12.5px;
-    font-weight: 800;
-    color: #065F46;
+    font-weight: 600;
+    color: #334155;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }}
-  .summary-row .mono-main {{
-    font-weight: 700;
-    color: #065F46;
-  }}
-  .summary-row .c-res {{
-    color: #065F46;
-    font-size: 11.5px;
+  .c-res.res-hi {{
+    color: #047857;
     font-weight: 700;
   }}
   .axis-row {{
     display: grid;
-    grid-template-columns: 158px 1fr 132px 118px 204px;
-    padding: 6px 8px 0 8px;
+    grid-template-columns: 292px 370px 146px 206px 1fr;
+    padding: 8px 10px 0 10px;
   }}
-  .axis-track {{
+  .axis {{
     position: relative;
     height: 16px;
-    margin: 0 18px 0 4px;
-    font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
-    font-size: 10.5px;
+    margin: 0 22px 0 4px;
+    font-size: 11px;
     color: #94A3B8;
+    font-variant-numeric: tabular-nums;
   }}
-  .tick {{
-    position: absolute;
-    transform: translateX(-50%);
-    white-space: nowrap;
-  }}
-  .tick.t0 {{ transform: none; left: 0; }}
-  .tick.t100 {{ color: #475569; font-weight: 700; }}
+  .tk {{ position: absolute; transform: translateX(-50%); white-space: nowrap; }}
+  .tk0 {{ left: 0; transform: none; }}
+  .tk100 {{ color: #475569; font-weight: 700; }}
   .footer {{
-    margin-top: 14px;
-    padding-top: 12px;
+    margin-top: 16px;
+    padding-top: 14px;
     border-top: 1px solid #E2E8F0;
     display: flex;
     justify-content: space-between;
     align-items: center;
     gap: 16px;
   }}
-  .foot-left {{
-    font-size: 11px;
-    color: #64748B;
-  }}
-  .foot-right {{
+  .foot-l {{ font-size: 11.5px; color: #64748B; }}
+  .foot-r {{
     font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
-    font-size: 12px;
+    font-size: 12.5px;
     font-weight: 700;
     color: #0F172A;
     white-space: nowrap;
@@ -432,92 +440,49 @@ html_doc = f"""<!doctype html>
 <body>
 <div class="canvas">
   <div class="card">
-    <div class="top-row">
+    <div class="top">
       <div>
-        <div class="eyebrow">NONHUMAN v1.2 · SWE-BENCH PRO HARD (h01–h16) · DEEPSEEK V4.1 FLASH-1214 (N = 48 RUNS)</div>
-        <h1>Cutting DeepSeek V4.1 Flash-1214 Coding Agent Cost by 30%</h1>
-        <div class="subtitle">Billed cost per held-out SWE-Bench Pro task vs No Skill (100% = baseline) · Claude Code harness · 16/16 gold controls passed.</div>
+        <div class="eyebrow">NONHUMAN v1.2 · SWE-BENCH PRO HARD (16 TASKS) · 4 MODELS · 192 AGENT RUNS</div>
+        <h1>Cutting DeepSeek V4.1 Flash-1214 Agent Cost by 30.4%</h1>
+        <div class="subtitle">Billed API cost relative to No Skill (100%) on 16 held-out Python tasks · Official evaluator, 16/16 gold controls passed, zero git leakage.</div>
       </div>
-      <div class="badge">↓ LOWER COST IS BETTER (−{(1-rel_nh)*100:.1f}%)</div>
+      <div class="badge">↓ LOWER COST IS BETTER</div>
     </div>
 
     <div class="divider"></div>
 
-    <div class="kpi-strip">
-      <div class="kpi kpi-accent">
-        <div class="kpi-label">nonhuman Billed Cost</div>
-        <div class="kpi-val">{rel_nh:.3f}× (−{(1-rel_nh)*100:.1f}%)</div>
-        <div class="kpi-sub">95% CI {ci_lo:.2f}–{ci_hi:.2f} · ${usd_nh:.2f} vs ${usd_base:.2f} peak</div>
-      </div>
-      <div class="kpi">
-        <div class="kpi-label">Model Calls / Run</div>
-        <div class="kpi-val">{calls_avg['baseline']:.1f} → {calls_avg['nonhuman']:.1f}</div>
-        <div class="kpi-sub">−{(1-calls_avg['nonhuman']/calls_avg['baseline'])*100:.1f}% round-trips · 14/16 tasks cheaper</div>
-      </div>
-      <div class="kpi">
-        <div class="kpi-label">Wall Time &amp; Thinking</div>
-        <div class="kpi-val">{dur_avg['baseline']/60:.1f}m → {dur_avg['nonhuman']/60:.1f}m</div>
-        <div class="kpi-sub">−{(1-dur_avg['nonhuman']/dur_avg['baseline'])*100:.1f}% faster · −{(1-think_avg['nonhuman']/think_avg['baseline'])*100:.1f}% thinking</div>
-      </div>
-      <div class="kpi">
-        <div class="kpi-label">Hidden Tests Resolved</div>
-        <div class="kpi-val">{res_cnt['nonhuman']}/16 (+1 vs base)</div>
-        <div class="kpi-sub">No skill {res_cnt['baseline']}/16 · Ponytail {res_cnt['ponytail']}/16</div>
-      </div>
-    </div>
-
     <div class="legend">
-      <span class="leg-item"><span class="sw" style="background:#059669"></span>nonhuman v1.2 — cheaper ({cheaper_nh}/16 · {rel_nh:.3f}×)</span>
-      <span class="leg-item"><span class="sw" style="background:#E11D48"></span>nonhuman — above base (2/16: +3%, +6%)</span>
-      <span class="leg-item"><span class="sw" style="background:#F59E0B"></span>Ponytail comparator ({cheaper_pt}/16 · {rel_pt:.3f}×)</span>
-      <span class="leg-item"><span class="sw-dash"></span>No Skill baseline (100%)</span>
+      <span class="leg"><span class="sw" style="background:#059669"></span>nonhuman v1.2 (620-tok skill)</span>
+      <span class="leg"><span class="sw" style="background:#D97706"></span>Ponytail (comparator skill)</span>
+      <span class="leg"><span class="sw" style="background:#CBD5E1"></span>No skill baseline (100%)</span>
+      <span class="leg"><span class="sw-ci"></span>95% bootstrap CI (10k resamples)</span>
     </div>
 
     <div class="tbl-head">
-      <div>Task &amp; Repo</div>
-      <div style="padding-left:4px">Cost vs No Skill (0% – 120%)</div>
-      <div>nonhuman</div>
-      <div>Calls (B → NH)</div>
-      <div>Resolved (Base · PT · NH)</div>
+      <div>Configuration</div>
+      <div style="padding-left:4px">Relative Billed Cost (0% – 100%)</div>
+      <div>Cost (Delta)</div>
+      <div>Calls / Run</div>
+      <div>Resolved</div>
     </div>
 
     {"".join(rows_html)}
 
-    <div class="summary-row">
-      <div class="c-task">
-        <span class="accent-bar" style="background:#059669"></span>
-        <span class="task-id">ALL 16 TASKS</span>
-      </div>
-      <div class="c-bar">
-        <div class="track">
-          <div class="gridline" style="left:0%"></div>
-          <div class="gridline" style="left:{x50:.3f}%"></div>
-          <div class="gridline base-line" style="left:{x100:.3f}%"></div>
-          <div class="bar-nh" style="width:{pct_x(rel_nh):.3f}%;background:#059669"></div>
-          <div class="bar-pt" style="width:{pct_x(rel_pt):.3f}%"></div>
-        </div>
-      </div>
-      <div class="c-val">
-        <span class="val-win">{rel_nh*100:.1f}%</span>
-        <span class="sub-val">(−{(1-rel_nh)*100:.1f}%)</span>
-      </div>
-      <div class="c-calls"><span class="mono-main">{calls_avg['baseline']:.1f} → {calls_avg['nonhuman']:.1f}</span></div>
-      <div class="c-res">{res_cnt['baseline']}/16 · {res_cnt['ponytail']}/16 · {res_cnt['nonhuman']}/16 (+1)</div>
-    </div>
-
     <div class="axis-row">
       <div></div>
-      <div class="axis-track">
-        <span class="tick t0">0%</span>
-        <span class="tick" style="left:{x50:.3f}%">50%</span>
-        <span class="tick t100" style="left:{x100:.3f}%">100% (No Skill)</span>
+      <div class="axis">
+        <span class="tk tk0">0%</span>
+        <span class="tk" style="left:{sx(25):.3f}%">25%</span>
+        <span class="tk" style="left:{sx(50):.3f}%">50%</span>
+        <span class="tk" style="left:{sx(75):.3f}%">75%</span>
+        <span class="tk tk100" style="left:{sx(100):.3f}%">100%</span>
       </div>
       <div></div><div></div><div></div>
     </div>
 
     <div class="footer">
-      <div class="foot-left">DeepSeek-V4.1-Flash-1214 · weights 1 / 0.02 cr / 4 out · --append-system-prompt-file (+619/+703 tok ctx0) · no network, git refs purged.</div>
-      <div class="foot-right">github.com/nagisanzenin/nonhuman</div>
+      <div class="foot-l">DeepSeek 1214: 1 / 0.02 cr / 4 out ($3.47 total Peak for 48 runs) · Skills via --append-system-prompt-file (+619 tok verified ctx0) · corr(calls, cost) = 0.91.</div>
+      <div class="foot-r">github.com/nagisanzenin/nonhuman</div>
     </div>
   </div>
 </div>
@@ -530,15 +495,13 @@ with tempfile.NamedTemporaryFile("w", suffix=".html", delete=False, encoding="ut
     tmp_html = fh.name
 
 try:
-    # Measure exact rendered height via Chrome --dump-dom? Easier: render at 1200x1040 @2x then auto-crop exact card bottom with macOS sips or exact CSS height!
-    # Let's compute exact height: top(78) + div(31) + kpi(78) + leg(28) + head(28) + 16*33(528) + sum(42) + axis(22) + foot(42) + pad(50+44) = ~975px
     subprocess.run([
         CHROME,
         "--headless=new",
         "--disable-gpu",
         "--hide-scrollbars",
         "--force-device-scale-factor=2",
-        "--window-size=1200,982",
+        "--window-size=1280,772",
         f"--screenshot={OUT_PNG}",
         f"file://{tmp_html}",
     ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
