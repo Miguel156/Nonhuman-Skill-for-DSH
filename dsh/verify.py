@@ -199,13 +199,9 @@ def main() -> int:
 
         proc = run([sys.executable, str(INSTALLER), "--dest", str(fresh_root)])
         fresh = fresh_root / SKILL_NAME / "SKILL.md"
-        fresh_ok = (
-            proc.returncode == 0
-            and fresh.is_file()
-            and normalize_newlines(fresh.read_bytes()) == expected
-        )
+        fresh_ok = proc.returncode == 0 and fresh.is_file() and fresh.read_bytes() == expected
         check(
-            "fresh install with --dest writes the DSH payload",
+            "fresh install with --dest writes the canonical LF DSH payload",
             fresh_ok,
             f"exit={proc.returncode}; {output(proc)[:240]}",
         )
@@ -219,7 +215,7 @@ def main() -> int:
             "reinstall is idempotent and keeps unrelated skills",
             proc.returncode == 0
             and fresh.is_file()
-            and normalize_newlines(fresh.read_bytes()) == expected
+            and fresh.read_bytes() == expected
             and other.is_file()
             and other.read_text(encoding="utf-8") == "keep me\n",
             f"exit={proc.returncode}; {output(proc)[:240]}",
@@ -243,7 +239,7 @@ def main() -> int:
             "--project installs under <cwd>/.dsh/skills",
             proc.returncode == 0
             and project_skill.is_file()
-            and normalize_newlines(project_skill.read_bytes()) == expected,
+            and project_skill.read_bytes() == expected,
             f"exit={proc.returncode}; {output(proc)[:240]}",
         )
 

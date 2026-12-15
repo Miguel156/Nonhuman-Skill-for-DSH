@@ -56,6 +56,8 @@ Abra uma nova conversa no DSH ou continue uma conversa existente e invoque a ski
 
 O DSH também lista `nonhuman` como uma skill invocável pelo modelo. Como a descrição cobre tarefas de implementação, correção de bugs e refatoração, o modelo pode carregá-la automaticamente nesses casos. A skill é instalada globalmente no diretório de skills do usuário, então fica disponível em todas as conversas. O DSH monitora os diretórios de skills e atualiza o catálogo sem reiniciar.
 
+Verificação local: no Windows, com DSH Desktop NEXT (DSH 0.3.0-rc.2, Python 3.14), após instalar a skill ela apareceu no catálogo do DSH sem reiniciar o aplicativo.
+
 ## Verificar
 
 ```powershell
@@ -106,7 +108,7 @@ Todo o resto do payload DSH é idêntico byte a byte à skill do upstream depois
 | Skill canônica do upstream `skills/nonhuman/SKILL.md` (v1.2.0) | `b9cc1de7af4a9443f839134748f564b4df16a676afb1640115b7b654f9b843da` |
 | Payload DSH gerado `dsh/skills/nonhuman/SKILL.md` | `e3565e0ddb8275139cb062172d97bfccb8b40ef2cc103bdd2491c212a0205635` |
 
-O Git no Windows pode fazer checkout com quebras CRLF; os hashes acima são dos bytes normalizados para LF.
+O instalador grava o `SKILL.md` instalado com quebras de linha LF, então o SHA-256 dele corresponde à tabela em qualquer plataforma. O Git no Windows ainda pode fazer checkout dos arquivos do repositório com CRLF; os hashes acima são dos bytes normalizados para LF.
 
 ## Evidências de benchmark do upstream
 

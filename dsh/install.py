@@ -89,6 +89,10 @@ def main() -> int:
         elif target.is_dir():
             shutil.rmtree(target)
         shutil.copytree(SOURCE, target)
+        installed_file = target / "SKILL.md"
+        installed_file.write_bytes(
+            installed_file.read_bytes().replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+        )
     except Exception as exc:
         print(f"error: installation failed: {exc}", file=sys.stderr)
         return 1

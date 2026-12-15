@@ -56,6 +56,8 @@ Start a new DSH conversation or continue an existing one and invoke the skill ex
 
 DSH also lists `nonhuman` as a model-invocable skill. Because its description covers implementation, bug-fix and refactor work, the model may load it automatically for those tasks. The skill is installed globally in the user skill root, so it is available to every conversation. DSH watches skill roots and refreshes its catalog without a restart.
 
+Local verification: on Windows with DSH Desktop NEXT (DSH 0.3.0-rc.2, Python 3.14), installing the skill made `nonhuman` appear in the DSH catalog without restarting the app.
+
 ## Verify
 
 ```powershell
@@ -106,7 +108,7 @@ Everything else in the DSH payload is byte-identical to the upstream skill after
 | Upstream canonical `skills/nonhuman/SKILL.md` (v1.2.0) | `b9cc1de7af4a9443f839134748f564b4df16a676afb1640115b7b654f9b843da` |
 | Generated DSH payload `dsh/skills/nonhuman/SKILL.md` | `e3565e0ddb8275139cb062172d97bfccb8b40ef2cc103bdd2491c212a0205635` |
 
-Git on Windows may check files out with CRLF line endings; the hashes above are for LF-normalized bytes.
+The installer writes the installed `SKILL.md` with LF line endings, so its SHA-256 matches the table on every platform. Git on Windows may still check the repository files out with CRLF; the hashes above are for LF-normalized bytes.
 
 ## Upstream benchmark evidence
 
