@@ -25,7 +25,7 @@ Requisitos: **Python 3** (somente biblioteca padrão; recomendado 3.10+) e **Git
 ### Windows (PowerShell)
 
 ```powershell
-git clone https://github.com/Miguel156/nonhuman.git
+git clone https://github.com/Miguel156/Nonhuman-Skill-for-DSH.git
 cd nonhuman
 python dsh\install.py
 ```
@@ -33,7 +33,7 @@ python dsh\install.py
 ### macOS / Linux
 
 ```bash
-git clone https://github.com/Miguel156/nonhuman.git
+git clone https://github.com/Miguel156/Nonhuman-Skill-for-DSH.git
 cd nonhuman
 python3 dsh/install.py
 ```
